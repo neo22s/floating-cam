@@ -14,6 +14,12 @@ swiftc -O \
     -framework QuartzCore \
     "$ROOT/Sources/AppSettings.swift" \
     "$ROOT/Sources/Localization.swift" \
+    "$ROOT/Sources/AndroidDevice.swift" \
+    "$ROOT/Sources/Adb.swift" \
+    "$ROOT/Sources/ScrcpyServer.swift" \
+    "$ROOT/Sources/H264Stream.swift" \
+    "$ROOT/Sources/AndroidManager.swift" \
+    "$ROOT/Sources/AndroidInstructions.swift" \
     "$ROOT/Sources/ShapeGeometry.swift" \
     "$ROOT/Sources/OverlayGeometry.swift" \
     "$ROOT/Sources/OverlayView.swift" \

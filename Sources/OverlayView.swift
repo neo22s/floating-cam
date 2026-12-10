@@ -4,9 +4,25 @@ import AppKit
 import AVFoundation
 import QuartzCore
 
+/// What the overlay draws: a live camera or the phone's decoded frames.
+enum OverlayVideoSource {
+    case camera(AVCaptureSession)
+    case android(AVSampleBufferDisplayLayer)
+}
+
+/// Lets mouse events fall through to the overlay underneath.
+private final class PassthroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class OverlayView: NSView {
     private let cameraContainerLayer = CALayer()
-    private let previewLayer: AVCaptureVideoPreviewLayer
+    private var videoLayer: CALayer
+    private var previewLayer: AVCaptureVideoPreviewLayer? { videoLayer as? AVCaptureVideoPreviewLayer }
+    private var isMirrored = false
+    private var videoRotation: CGFloat = 0
+    private let statusBadge = PassthroughView()
+    private let statusLabel = NSTextField(labelWithString: "")
     private let maskLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let resizeBandLayer = CAShapeLayer()
@@ -17,12 +33,14 @@ final class OverlayView: NSView {
 
     var onContextMenu: (() -> NSMenu?)?
     var onResizeEnded: (() -> Void)?
+    var onEscape: (() -> Void)?
+    private var isFullScreen = false
 
     override var isOpaque: Bool { false }
 
-    init(session: AVCaptureSession, settings: AppSettings) {
+    init(source: OverlayVideoSource, settings: AppSettings) {
         self.settings = settings
-        self.previewLayer = AVCaptureVideoPreviewLayer(session: session)
+        self.videoLayer = Self.makeLayer(for: source)
         super.init(frame: .zero)
 
         wantsLayer = true
@@ -30,7 +48,7 @@ final class OverlayView: NSView {
 
         cameraContainerLayer.allowsEdgeAntialiasing = true
         cameraContainerLayer.mask = maskLayer
-        cameraContainerLayer.addSublayer(previewLayer)
+        cameraContainerLayer.addSublayer(videoLayer)
         layer?.addSublayer(cameraContainerLayer)
         layer?.addSublayer(borderLayer)
 
@@ -41,9 +59,15 @@ final class OverlayView: NSView {
         resizeBandLayer.lineJoin = .round
         layer?.addSublayer(resizeBandLayer)
 
-        previewLayer.videoGravity = .resizeAspectFill
-        previewLayer.backgroundColor = NSColor.black.cgColor
-        previewLayer.allowsEdgeAntialiasing = true
+        statusBadge.wantsLayer = true
+        statusBadge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+        statusBadge.layer?.cornerRadius = 8
+        statusBadge.isHidden = true
+        statusLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        statusLabel.textColor = .white
+        statusLabel.alignment = .center
+        statusBadge.addSubview(statusLabel)
+        addSubview(statusBadge)
 
         maskLayer.fillColor = NSColor.black.cgColor
         maskLayer.allowsEdgeAntialiasing = true
@@ -67,11 +91,71 @@ final class OverlayView: NSView {
     }
 
     func setMirror(_ mirrored: Bool) {
-        guard let connection = previewLayer.connection,
-              connection.isVideoMirroringSupported
-        else { return }
-        connection.automaticallyAdjustsVideoMirroring = false
-        connection.isVideoMirrored = mirrored
+        isMirrored = mirrored
+        if let connection = previewLayer?.connection,
+           connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = mirrored
+        }
+        updateLayers()
+    }
+
+    /// Swaps the live source without touching the window or the saved position.
+    func setSource(_ source: OverlayVideoSource) {
+        let newLayer = Self.makeLayer(for: source)
+        videoLayer.removeFromSuperlayer()
+        videoLayer = newLayer
+        cameraContainerLayer.addSublayer(newLayer)
+        updateLayers()
+        setMirror(isMirrored)
+    }
+
+    /// Shown over the last frame, e.g. when the phone is unplugged.
+    /// Degrees to rotate the picture inside the shape (portrait phones send a
+    /// landscape stream). 0, 90, -90 or 180.
+    func setVideoRotation(_ degrees: Int) {
+        let value = CGFloat(degrees)
+        guard value != videoRotation else { return }
+        videoRotation = value
+        updateLayers()
+    }
+
+    func setFullScreen(_ on: Bool) {
+        isFullScreen = on
+        window?.makeFirstResponder(on ? self : nil)
+        updateLayers()
+    }
+
+    override var acceptsFirstResponder: Bool { isFullScreen }
+
+    override func keyDown(with event: NSEvent) {
+        if isFullScreen, event.keyCode == 53 {
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    func setStatus(_ text: String?) {
+        statusLabel.stringValue = text ?? ""
+        statusBadge.isHidden = text == nil
+        updateLayers()
+    }
+
+    private static func makeLayer(for source: OverlayVideoSource) -> CALayer {
+        switch source {
+        case .camera(let session):
+            let layer = AVCaptureVideoPreviewLayer(session: session)
+            layer.videoGravity = .resizeAspectFill
+            layer.backgroundColor = NSColor.black.cgColor
+            layer.allowsEdgeAntialiasing = true
+            return layer
+        case .android(let layer):
+            layer.videoGravity = .resizeAspectFill
+            layer.backgroundColor = NSColor.black.cgColor
+            layer.allowsEdgeAntialiasing = true
+            return layer
+        }
     }
 
     override func layout() {
@@ -89,11 +173,16 @@ final class OverlayView: NSView {
     }
 
     func isInResizeBand(_ point: CGPoint) -> Bool {
+        if isFullScreen { return false }
         let margin = OverlayGeometry.resizeMargin
         return resizeHitPath.contains(CGPoint(x: point.x - margin, y: point.y - margin))
     }
 
     override func mouseDown(with event: NSEvent) {
+        if isFullScreen {
+            window?.makeFirstResponder(self)
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         if isInResizeBand(point), let window {
             let margin = OverlayGeometry.resizeMargin
@@ -204,15 +293,17 @@ final class OverlayView: NSView {
     }
 
     private func updateLayers() {
-        let borderWidth = settings.borderWidth.value
-        let margin = OverlayGeometry.resizeMargin
+        let borderWidth = isFullScreen ? 0 : settings.borderWidth.value
+        let margin = isFullScreen ? 0 : OverlayGeometry.resizeMargin
         let cameraBounds = bounds.insetBy(dx: margin, dy: margin)
         let shapeRect = CGRect(origin: .zero, size: cameraBounds.size).insetBy(dx: borderWidth / 2, dy: borderWidth / 2)
-        let path = ShapeGeometry.path(
-            for: settings.shape,
-            in: shapeRect,
-            cornerRadius: CGFloat(settings.cornerRadius)
-        )
+        let path = isFullScreen
+            ? CGPath(rect: shapeRect, transform: nil)
+            : ShapeGeometry.path(
+                for: settings.shape,
+                in: shapeRect,
+                cornerRadius: CGFloat(settings.cornerRadius)
+            )
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let zoom = max(1, CGFloat(settings.zoom))
 
@@ -222,13 +313,26 @@ final class OverlayView: NSView {
         cameraContainerLayer.frame = cameraBounds
         cameraContainerLayer.contentsScale = scale
 
-        previewLayer.bounds = CGRect(origin: .zero, size: cameraContainerLayer.bounds.size)
-        previewLayer.position = CGPoint(
+        // A quarter turn swaps the box the layer draws into, so a landscape
+        // stream fills a portrait shape.
+        let quarterTurn = abs(videoRotation) == 90
+        let layerSize = quarterTurn
+            ? CGSize(width: cameraContainerLayer.bounds.height,
+                     height: cameraContainerLayer.bounds.width)
+            : cameraContainerLayer.bounds.size
+        videoLayer.bounds = CGRect(origin: .zero, size: layerSize)
+        videoLayer.position = CGPoint(
             x: cameraContainerLayer.bounds.midX,
             y: cameraContainerLayer.bounds.midY
         )
-        previewLayer.backgroundColor = NSColor.black.cgColor
-        previewLayer.transform = CATransform3DMakeScale(zoom, zoom, 1)
+        var transform = CATransform3DMakeRotation(videoRotation * .pi / 180, 0, 0, 1)
+        transform = CATransform3DConcat(transform, CATransform3DMakeScale(zoom, zoom, 1))
+        // The camera preview layer mirrors through its connection; a plain layer
+        // has to be flipped around its centre instead.
+        if isMirrored, previewLayer == nil {
+            transform = CATransform3DConcat(transform, CATransform3DMakeScale(-1, 1, 1))
+        }
+        videoLayer.transform = transform
 
         maskLayer.frame = cameraContainerLayer.bounds
         maskLayer.contentsScale = scale
@@ -244,6 +348,19 @@ final class OverlayView: NSView {
         resizeBandLayer.frame = cameraBounds
         resizeBandLayer.contentsScale = scale
         resizeBandLayer.path = path
+        resizeBandLayer.isHidden = isFullScreen
+
+        if !statusBadge.isHidden {
+            statusLabel.sizeToFit()
+            let labelSize = statusLabel.frame.size
+            let badgeSize = NSSize(width: labelSize.width + 16, height: labelSize.height + 8)
+            statusBadge.frame = NSRect(
+                x: cameraBounds.midX - badgeSize.width / 2,
+                y: cameraBounds.midY - badgeSize.height / 2,
+                width: badgeSize.width,
+                height: badgeSize.height)
+            statusLabel.frame = NSRect(x: 8, y: 4, width: labelSize.width, height: labelSize.height)
+        }
         resizeHitPath = path.copy(strokingWithWidth: OverlayGeometry.resizeBandWidth,
                                   lineCap: .round, lineJoin: .round, miterLimit: 10)
 

@@ -116,6 +116,35 @@ enum CameraResolution: String, CaseIterable, Codable {
     }
 }
 
+/// Where the overlay gets its picture from.
+enum SourceKind: String, CaseIterable, Codable {
+    case camera
+    case android
+
+    var title: String {
+        switch self {
+        case .camera: return L10n.s("Camera", "Cámara")
+        case .android: return L10n.s("Android Webcam", "Webcam Android")
+        }
+    }
+}
+
+/// Turns the picture inside the shape. scrcpy always sends landscape, and the
+/// Mac camera can be shown vertically too.
+enum OverlayOrientation: String, CaseIterable, Codable {
+    case auto
+    case portrait
+    case landscape
+
+    var title: String {
+        switch self {
+        case .auto: return L10n.s("Automatic", "Automática")
+        case .portrait: return L10n.s("Portrait", "Vertical")
+        case .landscape: return L10n.s("Landscape", "Horizontal")
+        }
+    }
+}
+
 enum FrameRate: Int, CaseIterable, Codable {
     case fps15 = 15
     case fps24 = 24
@@ -228,14 +257,26 @@ struct AppSettings: Codable, Equatable {
     var cornerRadius: Double = 16
     var zoom: Double = 1
     var customWidth: Double = 320
-    var isMirrored = true
+    var isMirrored = false
     var isAlwaysOnTop = true
     var resolution: CameraResolution = .p720
     var frameRate: FrameRate = .fps30
     var language: AppLanguage = .system
     var cameraID: String?
+    var sourceKind: SourceKind = .camera
+    var androidSerial: String?
+    var androidCameraID: Int?
+    var androidWidth: Int = 1920
+    var androidHeight: Int = 1080
+    var androidFrameRate: Int = 30
+    var orientation: OverlayOrientation = .auto
     var originX: Double?
     var originY: Double?
+
+    /// The orientation used to live inside the Android menu.
+    private enum LegacyKeys: String, CodingKey {
+        case androidOrientation
+    }
 
     init() {}
 
@@ -255,6 +296,17 @@ struct AppSettings: Codable, Equatable {
         frameRate = try container.decodeIfPresent(FrameRate.self, forKey: .frameRate) ?? frameRate
         language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? language
         cameraID = try container.decodeIfPresent(String.self, forKey: .cameraID)
+        sourceKind = try container.decodeIfPresent(SourceKind.self, forKey: .sourceKind) ?? sourceKind
+        androidSerial = try container.decodeIfPresent(String.self, forKey: .androidSerial)
+        androidCameraID = try container.decodeIfPresent(Int.self, forKey: .androidCameraID)
+        androidWidth = try container.decodeIfPresent(Int.self, forKey: .androidWidth) ?? androidWidth
+        androidHeight = try container.decodeIfPresent(Int.self, forKey: .androidHeight) ?? androidHeight
+        androidFrameRate = try container.decodeIfPresent(Int.self, forKey: .androidFrameRate) ?? androidFrameRate
+        let storedOrientation = try container.decodeIfPresent(OverlayOrientation.self, forKey: .orientation)
+        let legacyContainer = try decoder.container(keyedBy: LegacyKeys.self)
+        let legacyOrientation = try legacyContainer.decodeIfPresent(
+            OverlayOrientation.self, forKey: .androidOrientation)
+        orientation = storedOrientation ?? legacyOrientation ?? orientation
         originX = try container.decodeIfPresent(Double.self, forKey: .originX)
         originY = try container.decodeIfPresent(Double.self, forKey: .originY)
     }
@@ -277,6 +329,16 @@ struct AppSettings: Codable, Equatable {
         copy.customWidth = min(max(copy.customWidth, 160), 800)
         if let id = copy.cameraID, id.isEmpty {
             copy.cameraID = nil
+        }
+        if let serial = copy.androidSerial, serial.isEmpty {
+            copy.androidSerial = nil
+        }
+        if ![15, 24, 30, 60].contains(copy.androidFrameRate) {
+            copy.androidFrameRate = 30
+        }
+        if copy.androidWidth <= 0 || copy.androidHeight <= 0 {
+            copy.androidWidth = 1920
+            copy.androidHeight = 1080
         }
         return copy
     }

@@ -34,6 +34,10 @@ struct TestMain {
         testCameraResolution()
         testVersion()
         testReleaseParsing()
+        testAndroidParsing()
+        testFocalLengths()
+        testAndroidSettingsMigration()
+        testNALUnits()
 
         if failures > 0 {
             print("\n\(failures) test(s) failed")
@@ -54,7 +58,7 @@ struct TestMain {
         equal(defaults.language, .system, "default language")
         equal(defaults.borderWidth, .thin, "default border width")
         equal(defaults.borderColor, .white, "default border color")
-        check(defaults.isMirrored, "default mirror")
+        check(!defaults.isMirrored, "default mirror")
         check(defaults.isAlwaysOnTop, "default always on top")
 
         let encoded = try! JSONEncoder().encode(defaults)
@@ -167,7 +171,7 @@ struct TestMain {
         settings.shape = .circle
         let initial = NSRect(x: 100, y: 200, width: 320, height: 320)
         let controller = OverlayWindowController(
-            session: AVCaptureSession(), settings: settings, frame: initial,
+            source: .camera(AVCaptureSession()), settings: settings, frame: initial,
             onOriginChanged: { _ in }
         )
         let window = controller.window!
@@ -367,6 +371,107 @@ struct TestMain {
         check(Version.isNewer("v1.2.0", than: "1.1.9"), "v-prefixed tag is newer")
         check(!Version.isNewer("1.0.0", than: "1.0"), "short versions compare equal")
         check(!Version.isNewer("1.0.0", than: "1.0.0"), "equal versions are not newer")
+    }
+
+    static func testAndroidParsing() {
+        let devices = """
+        List of devices attached
+        2e46b1bf               device usb:1048576X product:hongkong_eea model:2609BPN61G device:hongkong transport_id:2
+        deadbeef               unauthorized usb:1-1
+        """
+        let parsed = AndroidOutput.parseDevices(devices)
+        equal(parsed.count, 2, "adb devices count")
+        equal(parsed.first?.serial, "2e46b1bf", "adb device serial")
+        equal(parsed.first?.model, "2609BPN61G", "adb device model")
+        check(parsed[0].isReady, "adb device ready")
+
+        var named = parsed[0]
+        named.manufacturer = "Xiaomi"
+        named.marketName = "Xiaomi 18 Pro"
+        equal(named.displayName, "Xiaomi 18 Pro", "market name wins")
+        named.marketName = ""
+        equal(named.displayName, "Xiaomi 2609BPN61G", "manufacturer + model fallback")
+        check(parsed[1].isUnauthorized, "adb device unauthorized")
+
+        let cameras = """
+        [server] INFO: List of cameras:
+            --camera-id=0    (back, 4096x3072, fps={8, 15, 20, 24, 30, 60}, zoom-range=[0.7, 10])
+            --camera-id=1    (front, 4096x3072, fps={10, 15, 20, 24, 30, 60}, zoom-range=[1, 10])
+        """
+        let parsedCameras = AndroidOutput.parseCameras(cameras)
+        equal(parsedCameras.count, 2, "camera count")
+        equal(parsedCameras[0].id, 0, "camera id")
+        equal(parsedCameras[0].facing, "back", "camera facing")
+        equal(parsedCameras[0].frameRates, [8, 15, 20, 24, 30, 60], "camera frame rates")
+        equal(parsedCameras[1].facing, "front", "front camera facing")
+        equal(parsedCameras[0].zoom?.lowerBound, 0.7, "camera zoom range")
+
+        let sizes = """
+            --camera-id=0    (back, 4096x3072, fps={30}, zoom-range=[0.7, 10])
+                - 4096x2160
+                - 3840x2160
+                - 1920x1080
+            --camera-id=1    (front, 4096x3072, fps={30}, zoom-range=[1, 10])
+                - 1920x1080
+        """
+        let parsedSizes = AndroidOutput.parseCameraSizes(sizes)
+        equal(parsedSizes[0]?.count, 3, "sizes per camera")
+        equal(parsedSizes[0]?.first, AndroidSize(width: 4096, height: 2160), "first size")
+        equal(parsedSizes[1]?.count, 1, "front sizes")
+
+        equal(AndroidOutput.parseVersion("Android Debug Bridge version 1.0.41"),
+              "1.0.41", "adb version")
+    }
+
+    static func testFocalLengths() {
+        let text = """
+        cam  focal  eq 23.00000000
+        cam 0 focal 6.61999989 eq 23.00000000
+        cam 1 focal 3.09999990 eq 21.00000000
+        cam 3 focal 2.56999993 eq 17.00000000
+        cam 4 focal 17.10000038 eq 72
+        """
+        let focals = AndroidOutput.parseFocalLengths(text)
+        equal(focals.count, 4, "focal entries")
+        equal(focals[0]?.equivalent, 23, "camera 0 equivalent")
+        equal(focals[1]?.equivalent, 21, "camera 1 equivalent")
+        equal(focals[3]?.equivalent, 17, "camera 3 equivalent")
+        // Computed equivalents arrive as plain integers.
+        equal(focals[4]?.equivalent, 72, "computed equivalent")
+
+        var camera = AndroidCamera(id: 0, facing: "back", maxWidth: 4096, maxHeight: 3072,
+                                   frameRates: [30], zoom: 1...10)
+        camera.focal35mm = 17
+        check(camera.title.contains("17 mm"), "camera title shows focal length")
+        check(camera.title.contains("ultra wide"), "ultra wide labelled")
+    }
+
+    static func testAndroidSettingsMigration() {
+        let legacy = #"{"shape":"circle","customWidth":300,"opacity":0.5}"#
+        guard let data = legacy.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(AppSettings.self, from: data)
+        else {
+            check(false, "legacy settings decode")
+            return
+        }
+        equal(decoded.shape, .circle, "legacy shape kept")
+        equal(decoded.sourceKind, .camera, "legacy source kind")
+        equal(decoded.androidWidth, 1920, "legacy android width")
+        equal(decoded.androidFrameRate, 30, "legacy android frame rate")
+        equal(decoded.orientation, .auto, "orientation defaults to automatic")
+
+        var settings = AppSettings()
+        settings.androidFrameRate = 45
+        equal(settings.normalized().androidFrameRate, 30, "invalid frame rate clamped")
+    }
+
+    static func testNALUnits() {
+        // Two NAL units with 4-byte and 3-byte start codes.
+        let bytes: [UInt8] = [0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xCE, 0x3C]
+        let units = H264PacketDecoder.splitNALUnits(bytes)
+        equal(units.count, 2, "NAL unit count")
+        equal(units[0], [0x67, 0x42], "SPS bytes")
+        equal(units[1], [0x68, 0xCE, 0x3C], "PPS bytes")
     }
 
     static func testReleaseParsing() {

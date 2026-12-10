@@ -96,6 +96,8 @@ final class MenuController: NSObject, NSMenuDelegate {
     private let frameRateItem = NSMenuItem(title: "Frame Rate", action: nil, keyEquivalent: "")
     private let borderItem = NSMenuItem(title: "Border", action: nil, keyEquivalent: "")
     private let advancedItem = NSMenuItem(title: "Advanced", action: nil, keyEquivalent: "")
+    private let orientationItem = NSMenuItem(title: "Orientation", action: nil, keyEquivalent: "")
+    private let fullScreenItem = NSMenuItem(title: "Full Screen", action: nil, keyEquivalent: "")
     private let mirrorItem = NSMenuItem(title: "Mirror", action: nil, keyEquivalent: "")
     private let alwaysOnTopItem = NSMenuItem(title: "Always on Top", action: nil, keyEquivalent: "")
     private let resetItem = NSMenuItem(title: "Reset Position", action: nil, keyEquivalent: "")
@@ -106,6 +108,7 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     private let shapeMenu = NSMenu(title: "Shape")
     private let cameraMenu = NSMenu(title: "Camera")
+    private let orientationMenu = NSMenu(title: "Orientation")
     private let resolutionMenu = NSMenu(title: "Resolution")
     private let frameRateMenu = NSMenu(title: "Frame Rate")
     private let borderMenu = NSMenu(title: "Border")
@@ -144,6 +147,7 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        app?.refreshCameraList()
         refresh()
     }
 
@@ -206,24 +210,8 @@ final class MenuController: NSObject, NSMenuDelegate {
         sizeItem.isEnabled = true
         sizeSlider.setValue(settings.customWidth)
 
-        let supportedResolutions = app.supportedResolutions
-        for item in resolutionMenu.items {
-            guard let raw = item.representedObject as? String,
-                  let resolution = CameraResolution(rawValue: raw)
-            else { continue }
-            item.state = resolution == settings.resolution ? .on : .off
-            // Grey out what the active camera cannot deliver (e.g. 4K on a 1080p camera).
-            // If the probe gave nothing at all, keep everything selectable: the camera
-            // manager still falls back to the best preset it can apply.
-            item.isEnabled = supportedResolutions.isEmpty || supportedResolutions.contains(resolution)
-        }
-        resolutionItem.isEnabled = app.activeCameraID != nil
-
-        for item in frameRateMenu.items {
-            guard let frameRate = FrameRate(rawValue: item.tag) else { continue }
-            item.state = frameRate == settings.frameRate ? .on : .off
-        }
-        frameRateItem.isEnabled = app.activeCameraID != nil
+        rebuildResolutionMenu(app)
+        rebuildFrameRateMenu(app)
 
         for item in borderMenu.items where item.action == #selector(selectBorderWidth(_:)) {
             item.state = item.tag == settings.borderWidth.rawValue ? .on : .off
@@ -248,6 +236,13 @@ final class MenuController: NSObject, NSMenuDelegate {
         alwaysOnTopItem.state = settings.isAlwaysOnTop ? .on : .off
 
         rebuildCameraMenu(devices: app.cameras, activeID: app.activeCameraID)
+
+        for item in orientationMenu.items {
+            guard let raw = item.representedObject as? String,
+                  let orientation = OverlayOrientation(rawValue: raw)
+            else { continue }
+            item.state = orientation == settings.orientation ? .on : .off
+        }
         updateStatusIcon()
     }
 
@@ -262,6 +257,9 @@ final class MenuController: NSObject, NSMenuDelegate {
         sizeItem.title = L10n.s("Size", "Tamaño")
         resolutionItem.title = L10n.s("Resolution", "Resolución")
         frameRateItem.title = L10n.s("Frame Rate", "FPS")
+        orientationItem.title = L10n.s("Orientation", "Orientación")
+        orientationMenu.title = orientationItem.title
+        fullScreenItem.title = L10n.s("Full Screen  ⌃⌥F", "Pantalla completa  ⌃⌥F")
         mirrorItem.title = L10n.s("Mirror", "Espejo")
         alwaysOnTopItem.title = L10n.s("Always on Top", "Siempre encima")
         resetItem.title = L10n.s("Reset Position", "Restablecer posición")
@@ -289,16 +287,6 @@ final class MenuController: NSObject, NSMenuDelegate {
                   let shape = OverlayShape(rawValue: raw)
             else { continue }
             item.title = shape.title
-        }
-        for item in resolutionMenu.items {
-            guard let raw = item.representedObject as? String,
-                  let resolution = CameraResolution(rawValue: raw)
-            else { continue }
-            item.title = "\(resolution.title)  (\(resolution.detail))"
-        }
-        for item in frameRateMenu.items {
-            guard let frameRate = FrameRate(rawValue: item.tag) else { continue }
-            item.title = "\(frameRate.title)  (\(frameRate.detail))"
         }
         for item in borderMenu.items where item.action == #selector(selectBorderWidth(_:)) {
             guard let width = BorderWidth(rawValue: item.tag) else { continue }
@@ -360,30 +348,20 @@ final class MenuController: NSObject, NSMenuDelegate {
         }
 
         cameraItem.submenu = cameraMenu
+        orientationItem.submenu = orientationMenu
+        orientationMenu.autoenablesItems = false
+        for orientation in OverlayOrientation.allCases {
+            let item = NSMenuItem(
+                title: orientation.title,
+                action: #selector(selectOrientation(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = orientation.rawValue
+            orientationMenu.addItem(item)
+        }
 
         resolutionItem.submenu = resolutionMenu
-        for resolution in CameraResolution.allCases {
-            let item = NSMenuItem(
-                title: "\(resolution.title)  (\(resolution.detail))",
-                action: #selector(selectResolution(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = resolution.rawValue
-            resolutionMenu.addItem(item)
-        }
-
         frameRateItem.submenu = frameRateMenu
-        for frameRate in FrameRate.allCases {
-            let item = NSMenuItem(
-                title: "\(frameRate.title)  (\(frameRate.detail))",
-                action: #selector(selectFrameRate(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.tag = frameRate.rawValue
-            frameRateMenu.addItem(item)
-        }
 
         languageItem.submenu = languageMenu
         for language in AppLanguage.allCases {
@@ -430,6 +408,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         alwaysOnTopItem.target = self
         alwaysOnTopItem.action = #selector(toggleAlwaysOnTop)
 
+        fullScreenItem.target = self
+        fullScreenItem.action = #selector(toggleFullScreen)
+        fullScreenItem.isEnabled = true
+
         resetItem.target = self
         resetItem.action = #selector(resetPosition)
 
@@ -444,6 +426,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         advancedItem.submenu = advancedMenu
         advancedMenu.addItem(resolutionItem)
         advancedMenu.addItem(frameRateItem)
+        advancedMenu.addItem(orientationItem)
         advancedMenu.addItem(.separator())
         advancedMenu.addItem(mirrorItem)
         advancedMenu.addItem(alwaysOnTopItem)
@@ -463,9 +446,77 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(advancedItem)
         menu.addItem(.separator())
+        menu.addItem(fullScreenItem)
         menu.addItem(toggleItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
+    }
+
+    /// Phones and their cameras in one flat list: each phone is a row and its
+    /// cameras hang under it, indented. No extra submenu.
+    private func addAndroidRows(to target: NSMenu, app: AppController) {
+        let devices = app.androidDevices
+        let settings = app.settings
+
+        if case .noAdb = app.androidStatus {
+            let item = NSMenuItem(
+                title: L10n.s("adb is missing…", "Falta adb…"),
+                action: #selector(showAndroidHelp),
+                keyEquivalent: "")
+            item.target = self
+            target.addItem(item)
+            return
+        }
+
+        guard !devices.isEmpty else {
+            let item = NSMenuItem(
+                title: L10n.s("Connect your Android by USB…", "Conecta tu Android por USB…"),
+                action: #selector(showAndroidHelp),
+                keyEquivalent: "")
+            item.target = self
+            target.addItem(item)
+            return
+        }
+
+        let selected = settings.androidSerial
+            ?? devices.first(where: { $0.isReady })?.serial
+
+        for device in devices {
+            let item = NSMenuItem(
+                title: device.displayName,
+                action: #selector(selectAndroidDevice(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = device.serial
+            item.isEnabled = device.isReady
+            item.state = (device.serial == selected && app.activeSource == .android) ? .on : .off
+            target.addItem(item)
+
+            guard device.serial == selected else { continue }
+
+            if app.androidCameras.isEmpty {
+                let loading = NSMenuItem(
+                    title: L10n.s("Reading cameras…", "Leyendo cámaras…"),
+                    action: nil,
+                    keyEquivalent: "")
+                loading.isEnabled = false
+                loading.indentationLevel = 1
+                target.addItem(loading)
+                continue
+            }
+            for camera in app.androidCameras {
+                let row = NSMenuItem(
+                    title: camera.title,
+                    action: #selector(selectAndroidCamera(_:)),
+                    keyEquivalent: "")
+                row.target = self
+                row.tag = camera.id
+                row.indentationLevel = 1
+                row.state = (camera.id == settings.androidCameraID
+                    && app.activeSource == .android) ? .on : .off
+                target.addItem(row)
+            }
+        }
     }
 
     private func rebuildCameraMenu(devices: [CameraDeviceInfo], activeID: String?) {
@@ -479,6 +530,7 @@ final class MenuController: NSObject, NSMenuDelegate {
             )
             item.isEnabled = false
             cameraMenu.addItem(item)
+            if let app { addAndroidToCameraMenu(app) }
             return
         }
 
@@ -490,8 +542,82 @@ final class MenuController: NSObject, NSMenuDelegate {
             )
             item.target = self
             item.representedObject = device.id
-            item.state = device.id == activeID ? .on : .off
+            item.state = (app?.activeSource == .camera && device.id == activeID) ? .on : .off
             cameraMenu.addItem(item)
+        }
+        if let app { addAndroidToCameraMenu(app) }
+    }
+
+    private func addAndroidToCameraMenu(_ app: AppController) {
+        cameraMenu.addItem(.separator())
+        addAndroidRows(to: cameraMenu, app: app)
+    }
+
+    private func rebuildResolutionMenu(_ app: AppController) {
+        resolutionMenu.removeAllItems()
+        resolutionMenu.autoenablesItems = false
+
+        if app.activeSource == .android {
+            for size in app.androidSizes(for: app.settings.androidCameraID) {
+                let item = NSMenuItem(
+                    title: "\(size.title)  (\(size.description))",
+                    action: #selector(selectAndroidSize(_:)),
+                    keyEquivalent: "")
+                item.target = self
+                item.representedObject = "\(size.width)x\(size.height)"
+                item.state = (size.width == app.settings.androidWidth
+                    && size.height == app.settings.androidHeight) ? .on : .off
+                resolutionMenu.addItem(item)
+            }
+            return
+        }
+
+        let supported = app.supportedResolutions
+        for resolution in CameraResolution.allCases {
+            let item = NSMenuItem(
+                title: "\(resolution.title)  (\(resolution.detail))",
+                action: #selector(selectResolution(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = resolution.rawValue
+            item.state = resolution == app.settings.resolution ? .on : .off
+            item.isEnabled = supported.isEmpty || supported.contains(resolution)
+            resolutionMenu.addItem(item)
+        }
+    }
+
+    private func rebuildFrameRateMenu(_ app: AppController) {
+        frameRateMenu.removeAllItems()
+        frameRateMenu.autoenablesItems = false
+
+        if app.activeSource == .android {
+            let camera = app.androidCameras.first { $0.id == app.settings.androidCameraID }
+                ?? app.androidCameras.first
+            let rates = (camera?.frameRates ?? [30, 60]).filter { [15, 24, 30, 60].contains($0) }
+            for rate in (rates.isEmpty ? [30, 60] : rates) {
+                let item = NSMenuItem(
+                    title: "\(rate) fps",
+                    action: #selector(selectAndroidFrameRate(_:)),
+                    keyEquivalent: "")
+                item.target = self
+                item.tag = rate
+                item.state = rate == app.settings.androidFrameRate ? .on : .off
+                frameRateMenu.addItem(item)
+            }
+            return
+        }
+
+        let enabled = app.activeCameraID != nil
+        for frameRate in FrameRate.allCases {
+            let item = NSMenuItem(
+                title: "\(frameRate.title)  (\(frameRate.detail))",
+                action: #selector(selectFrameRate(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.tag = frameRate.rawValue
+            item.state = frameRate == app.settings.frameRate ? .on : .off
+            item.isEnabled = enabled
+            frameRateMenu.addItem(item)
         }
     }
 
@@ -549,6 +675,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         app?.setBorderColor(color)
     }
 
+    @objc private func toggleFullScreen() {
+        app?.toggleFullScreen()
+    }
+
     @objc private func toggleMirror() {
         app?.toggleMirror()
     }
@@ -574,6 +704,37 @@ final class MenuController: NSObject, NSMenuDelegate {
               let language = AppLanguage(rawValue: raw)
         else { return }
         app?.setLanguage(language)
+    }
+
+    @objc private func showAndroidHelp() {
+        app?.showAndroidHelp()
+    }
+
+    @objc private func selectAndroidDevice(_ sender: NSMenuItem) {
+        guard let serial = sender.representedObject as? String else { return }
+        app?.selectAndroidDevice(serial)
+    }
+
+    @objc private func selectAndroidCamera(_ sender: NSMenuItem) {
+        app?.selectAndroidCamera(id: sender.tag)
+    }
+
+    @objc private func selectAndroidSize(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        let parts = raw.split(separator: "x").compactMap { Int($0) }
+        guard parts.count == 2 else { return }
+        app?.setAndroidSize(AndroidSize(width: parts[0], height: parts[1]))
+    }
+
+    @objc private func selectAndroidFrameRate(_ sender: NSMenuItem) {
+        app?.setAndroidFrameRate(sender.tag)
+    }
+
+    @objc private func selectOrientation(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let orientation = OverlayOrientation(rawValue: raw)
+        else { return }
+        app?.setOrientation(orientation)
     }
 
     @objc private func quit() {

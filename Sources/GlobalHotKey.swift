@@ -4,14 +4,17 @@ import Carbon.HIToolbox
 import Foundation
 
 private let floatingCameraHotKeySignature: OSType = 0x4643414D // "FCAM"
-private let floatingCameraHotKeyID: UInt32 = 1
 
 final class GlobalHotKey {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
     private let callback: () -> Void
+    private let keyCode: UInt32
+    private let id: UInt32
 
-    init(callback: @escaping () -> Void) {
+    init(keyCode: UInt32 = UInt32(kVK_ANSI_H), id: UInt32 = 1, callback: @escaping () -> Void) {
+        self.keyCode = keyCode
+        self.id = id
         self.callback = callback
     }
 
@@ -47,13 +50,15 @@ final class GlobalHotKey {
                     &hotKeyID
                 )
                 guard status == noErr,
-                      hotKeyID.signature == floatingCameraHotKeySignature,
-                      hotKeyID.id == floatingCameraHotKeyID
+                      hotKeyID.signature == floatingCameraHotKeySignature
                 else {
                     return OSStatus(eventNotHandledErr)
                 }
 
                 let hotKey = Unmanaged<GlobalHotKey>.fromOpaque(userData).takeUnretainedValue()
+                guard hotKeyID.id == hotKey.id else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 DispatchQueue.main.async {
                     hotKey.callback()
                 }
@@ -74,10 +79,10 @@ final class GlobalHotKey {
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(
             signature: floatingCameraHotKeySignature,
-            id: floatingCameraHotKeyID
+            id: id
         )
         let registerStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_H),
+            keyCode,
             UInt32(controlKey | optionKey),
             hotKeyID,
             GetApplicationEventTarget(),

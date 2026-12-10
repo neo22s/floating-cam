@@ -21,6 +21,9 @@
 - **English or Spanish UI**, following macOS by default.
 - **Border** width/color, **opacity**, and **rounding** (Rectangle, Vertical Rectangle, Rounded Square and Square).
 - **Camera** selection, **480p / 720p / 1080p / 4K** capture (720p by default), and **15/24/30/60 fps** (30 fps by default). 4K is offered only when the active camera supports it.
+- **Android as a webcam** over USB: the phone's cameras in the overlay, up to 4K, with no app installed on the phone. Needs `adb` and Android 12+.
+- **Full Screen** with `⌃⌥F`; press `Esc` to go back to the floating window.
+- **Portrait or landscape**, following the phone's rotation.
 - **Mirror**, **Always on Top**, all Spaces, and full-screen support.
 - Drag to move; **Reset Position** centers the overlay on the current screen.
 - **Hide/Show** with `⌃⌥H`. The menu bar icon changes, the camera indicator turns off, and CPU drops to zero.
@@ -30,8 +33,9 @@
 ## Requirements
 
 - macOS 14.0 or later.
-- A camera (built-in, external, Continuity Camera, or Desk View).
+- A camera (built-in, external, Continuity Camera, or Desk View), or an Android phone on a USB cable.
 - To build: Xcode Command Line Tools (`xcode-select --install`). Xcode is not required.
+- For the Android webcam: `adb` (`brew install --cask android-platform-tools`) and Android 12 or newer with USB debugging enabled.
 
 ## Install
 
@@ -86,6 +90,7 @@ Allow camera access on first launch. Click the aperture icon in the menu bar.
 | Menu | Action |
 | --- | --- |
 | Camera ▸ | Choose the active camera. |
+| Android Webcam ▸ | Phone over USB: device, camera, quality and frame rate, or back to the Mac camera. |
 | Shape ▸ | Choose one of eleven shapes. |
 | Border ▸ | Width and color. |
 | Size | Resize the overlay from 160 to 800 pt. |
@@ -159,3 +164,5 @@ Keep it KISS and DRY: native Swift/AppKit, no third-party dependencies, camera w
 ## License
 
 MIT. See [LICENSE](LICENSE). Based on the original Floating Camera by Tomás Menezes (@tomasmenezes), also MIT. The app icon is from that project.
+
+The Android webcam feature ships `scrcpy-server` from [scrcpy](https://github.com/Genymobile/scrcpy), Apache-2.0, and talks to it over its documented protocol. It is executed on the phone through `adb` and removed when the stream stops.

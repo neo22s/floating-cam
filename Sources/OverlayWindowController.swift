@@ -15,6 +15,7 @@ final class OverlayWindowController: NSWindowController, NSWindowDelegate {
 
     var onContextMenu: (() -> NSMenu?)?
     var onResize: ((NSRect) -> Void)?
+    var onEscape: (() -> Void)?
 
     var windowFrame: NSRect {
         window?.frame.insetBy(dx: OverlayGeometry.resizeMargin, dy: OverlayGeometry.resizeMargin) ?? .zero
@@ -22,14 +23,14 @@ final class OverlayWindowController: NSWindowController, NSWindowDelegate {
     var screen: NSScreen? { window?.screen ?? NSScreen.main }
 
     init(
-        session: AVCaptureSession,
+        source: OverlayVideoSource,
         settings: AppSettings,
         frame: NSRect,
         onOriginChanged: @escaping (CGPoint) -> Void
     ) {
         self.settings = settings
         self.onOriginChanged = onOriginChanged
-        self.overlayView = OverlayView(session: session, settings: settings)
+        self.overlayView = OverlayView(source: source, settings: settings)
 
         let panel = OverlayPanel(
             contentRect: frame.insetBy(dx: -OverlayGeometry.resizeMargin, dy: -OverlayGeometry.resizeMargin),
@@ -63,6 +64,9 @@ final class OverlayWindowController: NSWindowController, NSWindowDelegate {
         overlayView.onContextMenu = { [weak self] in
             self?.onContextMenu?()
         }
+        overlayView.onEscape = { [weak self] in
+            self?.onEscape?()
+        }
         overlayView.onResizeEnded = { [weak self] in
             guard let self else { return }
             self.onResize?(self.windowFrame)
@@ -79,6 +83,38 @@ final class OverlayWindowController: NSWindowController, NSWindowDelegate {
 
     func hide() {
         window?.orderOut(nil)
+    }
+
+    func setFullScreen(_ on: Bool) {
+        overlayView.setFullScreen(on)
+        if on {
+            // Above the menu bar and the Dock, like a real full-screen viewer.
+            window?.level = .screenSaver
+            window?.makeKeyAndOrderFront(nil)
+            window?.makeFirstResponder(overlayView)
+        } else {
+            window?.level = settings.isAlwaysOnTop ? .floating : .normal
+        }
+    }
+
+    func setFrame(_ frame: NSRect, fullScreen: Bool) {
+        if fullScreen {
+            window?.setFrame(frame, display: true)
+        } else {
+            setFrame(frame)
+        }
+    }
+
+    func setSource(_ source: OverlayVideoSource) {
+        overlayView.setSource(source)
+    }
+
+    func setVideoRotation(_ degrees: Int) {
+        overlayView.setVideoRotation(degrees)
+    }
+
+    func setStatus(_ text: String?) {
+        overlayView.setStatus(text)
     }
 
     func setFrame(_ frame: NSRect) {

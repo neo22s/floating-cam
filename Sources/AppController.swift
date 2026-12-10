@@ -10,6 +10,13 @@ final class AppController {
 
     private let store = SettingsStore()
     private let camera = CameraManager()
+    private let android = AndroidManager()
+    private var androidRetry: DispatchWorkItem?
+    private var hasAndroidStreamed = false
+    private var androidFacing = "back"
+    private var androidRotation = 0
+    /// The source's own aspect, before any rotation is applied.
+    private var naturalAspect = CGSize(width: 16, height: 9)
     private lazy var menu = MenuController(app: self)
     private lazy var updater = Updater()
     private var overlay: OverlayWindowController?
@@ -17,6 +24,9 @@ final class AppController {
     private var screenObserver: NSObjectProtocol?
     private var saveWorkItem: DispatchWorkItem?
 
+    private(set) var isFullScreen = false
+    private var frameBeforeFullScreen: NSRect?
+    private var fullScreenHotKey: GlobalHotKey?
     private var cameraAspect = CGSize(width: 16, height: 9)
     private var wantsOverlayVisible = true
     private var isStartingCamera = false
@@ -31,6 +41,24 @@ final class AppController {
 
         camera.onDevicesChanged = { [weak self] devices in
             self?.handleDevices(devices)
+        }
+
+        android.onStatus = { [weak self] status in
+            self?.handleAndroidStatus(status)
+        }
+        android.onDimensions = { [weak self] width, height in
+            self?.handleAndroidDimensions(width: width, height: height)
+        }
+        android.onOrientation = { [weak self] rotation in
+            self?.handleAndroidOrientation(rotation)
+        }
+        android.onDevices = { [weak self] in
+            guard let self else { return }
+            self.menu.refresh()
+            self.maybeStartAndroid()
+        }
+        android.onCameras = { [weak self] in
+            self?.menu.refresh()
         }
 
         screenObserver = NotificationCenter.default.addObserver(
@@ -55,11 +83,23 @@ final class AppController {
             self?.toggleOverlay()
         }
         hotKey?.register()
+        fullScreenHotKey = GlobalHotKey(keyCode: 3 /* F */, id: 2) { [weak self] in
+            self?.toggleFullScreen()
+        }
+        fullScreenHotKey?.register()
         showOverlay()
+        camera.refreshDevices()
+        android.refresh()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             self?.updater.checkIfDue()
         }
+
+    }
+
+    /// Keeps the Mac camera list available even while the phone is the source.
+    func refreshCameraList() {
+        camera.refreshDevices()
     }
 
     func checkForUpdates() {
@@ -81,8 +121,12 @@ final class AppController {
         }
         saveNow()
         camera.shutdown()
+        androidRetry?.cancel()
+        android.shutdown()
         hotKey?.unregister()
         hotKey = nil
+        fullScreenHotKey?.unregister()
+        fullScreenHotKey = nil
     }
 
     func toggleOverlay() {
@@ -95,14 +139,16 @@ final class AppController {
             overlay.show()
             setOverlayVisible(true)
         }
-        ensureCameraRunning()
+        ensureSourceRunning()
     }
 
     func hideOverlay() {
+        if isFullScreen { exitFullScreen() }
         wantsOverlayVisible = false
         overlay?.hide()
         setOverlayVisible(false)
         camera.stop()
+        android.stop()
     }
 
     func setShape(_ shape: OverlayShape) {
@@ -165,26 +211,26 @@ final class AppController {
     }
 
     func selectCamera(id: String) {
-        guard !isSwitchingCamera, id != camera.activeDeviceID else { return }
-        isSwitchingCamera = true
+        let wasAndroid = settings.sourceKind == .android
+        settings.sourceKind = .camera
+        settings.cameraID = id
+        saveSoon()
 
-        camera.switchCamera(to: id) { [weak self] result in
-            guard let self else { return }
-            self.isSwitchingCamera = false
-
-            switch result {
-            case .success(let info):
-                self.handleCameraInfo(info)
-            case .failure(let error):
-                self.settings.cameraID = self.camera.activeDeviceID
-                self.saveSoon()
-                self.showError(error)
-            }
+        if wasAndroid {
+            androidRetry?.cancel()
+            android.stop()
+            overlay?.setStatus(nil)
         }
+        // A stopped session (or the same camera that is not running) has to be
+        // started again, not just switched to.
+        isSwitchingCamera = false
+        ensureCameraRunning(preferredID: id)
     }
 
     func setResolution(_ resolution: CameraResolution) {
         guard resolution != settings.resolution else { return }
+        settings.resolution = resolution
+        saveSoon()
         camera.setResolution(resolution) { [weak self] result in
             guard let self else { return }
 
@@ -199,6 +245,8 @@ final class AppController {
 
     func setFrameRate(_ frameRate: FrameRate) {
         guard frameRate != settings.frameRate else { return }
+        settings.frameRate = frameRate
+        saveSoon()
         camera.setFrameRate(frameRate) { [weak self] result in
             guard let self else { return }
 
@@ -226,12 +274,278 @@ final class AppController {
         NSApp.terminate(nil)
     }
 
-    private func ensureCameraRunning() {
+    // MARK: - Android webcam
+
+    var androidStatus: AndroidManager.Status { android.status }
+    var androidDevices: [AndroidDevice] { android.devices }
+    var androidCameras: [AndroidCamera] { android.cameras }
+    var activeSource: SourceKind { settings.sourceKind }
+
+    func androidSizes(for cameraID: Int?) -> [AndroidSize] {
+        android.availableSizes(for: cameraID)
+    }
+
+    func showAndroidHelp() {
+        let retry: () -> Void = { [weak self] in
+            self?.android.refresh()
+        }
+        switch android.status {
+        case .noAdb:
+            AndroidInstructions.present(.adb, onRetry: retry)
+        case .unauthorized:
+            AndroidInstructions.present(.unauthorized, onRetry: retry)
+        default:
+            AndroidInstructions.present(.device, onRetry: retry)
+        }
+    }
+
+    func selectAndroidDevice(_ serial: String) {
+        settings.sourceKind = .android
+        settings.androidSerial = serial
+        saveSoon()
+        camera.stop()
+        startAndroid()
+    }
+
+    func selectAndroidCamera(id: Int?) {
+        guard settings.androidCameraID != id else { return }
+        settings.sourceKind = .android
+        settings.androidCameraID = id
+        saveSoon()
+        restartAndroid()
+    }
+
+    func setAndroidSize(_ size: AndroidSize) {
+        guard settings.androidWidth != size.width || settings.androidHeight != size.height else { return }
+        settings.androidWidth = size.width
+        settings.androidHeight = size.height
+        saveSoon()
+        restartAndroid()
+    }
+
+    func setAndroidFrameRate(_ rate: Int) {
+        guard settings.androidFrameRate != rate else { return }
+        settings.sourceKind = .android
+        settings.androidFrameRate = rate
+        saveSoon()
+        restartAndroid()
+    }
+
+    private func restartAndroid() {
+        guard settings.sourceKind == .android else { return }
+        startAndroid()
+    }
+
+    private func startAndroid() {
+        guard let serial = settings.androidSerial
+            ?? android.devices.first(where: { $0.isReady })?.serial
+        else {
+            android.refresh()
+            // Keep something on screen that explains the wait.
+            showAndroidOverlay(status: L10n.s("No connection", "Sin conexión"))
+            return
+        }
+        camera.stop()
+
+        let requested = AndroidSize(width: settings.androidWidth, height: settings.androidHeight)
+        let sizes = android.availableSizes(for: settings.androidCameraID)
+        let size = sizes.contains(requested)
+            ? requested
+            : (sizes.first(where: { $0.width <= requested.width }) ?? sizes.last ?? requested)
+
+        let supported = android.cameras.first { $0.id == settings.androidCameraID }?.frameRates ?? []
+        let rate = supported.isEmpty || supported.contains(settings.androidFrameRate)
+            ? settings.androidFrameRate
+            : (supported.first(where: { $0 <= settings.androidFrameRate }) ?? supported.first ?? settings.androidFrameRate)
+
+        android.start(
+            serial: serial,
+            cameraID: settings.androidCameraID,
+            size: size,
+            frameRate: rate)
+    }
+
+    private func maybeStartAndroid() {
+        guard settings.sourceKind == .android, wantsOverlayVisible else { return }
+        switch android.status {
+        case .streaming, .connecting: return
+        default: break
+        }
+        startAndroid()
+    }
+
+    private func ensureSourceRunning() {
+        settings.sourceKind == .android ? startAndroid() : ensureCameraRunning()
+    }
+
+    private func handleAndroidStatus(_ status: AndroidManager.Status) {
+        switch status {
+        case .streaming:
+            if let serial = android.activeSerial {
+                settings.androidSerial = serial
+                saveSoon()
+            }
+            hasAndroidStreamed = true
+            if let camera = android.cameras.first(where: { $0.id == settings.androidCameraID })
+                ?? android.cameras.first {
+                androidFacing = camera.facing
+            }
+            naturalAspect = CGSize(
+                width: CGFloat(max(settings.androidWidth, 16)),
+                height: CGFloat(max(settings.androidHeight, 9)))
+            androidRetry?.cancel()
+            showAndroidOverlay()
+            applyOrientationForCurrentSource()
+        case .connecting:
+            overlay?.setStatus(hasAndroidStreamed
+                ? L10n.s("Switching camera…", "Cambiando de cámara…")
+                : L10n.s("Connecting…", "Conectando…"))
+        case .disconnected, .failed:
+            showNoConnection()
+            scheduleAndroidRetry()
+        case .noAdb, .noDevice, .unauthorized:
+            showNoConnection()
+            scheduleAndroidRetry()
+        case .idle:
+            break
+        }
+    }
+
+    private func scheduleAndroidRetry() {
+        androidRetry?.cancel()
+        guard settings.sourceKind == .android else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.settings.sourceKind == .android else { return }
+            self.android.refresh()
+        }
+        androidRetry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
+    }
+
+    /// Keeps something on screen that explains the wait, even before the first
+    /// frame arrives (or when the phone that was remembered is not plugged in).
+    private func showNoConnection() {
+        let text = L10n.s("No connection", "Sin conexión")
+        if overlay == nil {
+            showAndroidOverlay(status: text)
+        } else {
+            overlay?.setStatus(text)
+        }
+    }
+
+    private func showAndroidOverlay(status: String? = nil) {
+        naturalAspect = CGSize(
+            width: CGFloat(max(settings.androidWidth, 16)),
+            height: CGFloat(max(settings.androidHeight, 9)))
+        let source = OverlayVideoSource.android(android.displayLayer)
+        if let overlay {
+            overlay.setSource(source)
+            overlay.setStatus(status)
+            updateGeometry(keepCenter: true)
+            applyOverlaySettings()
+        } else {
+            createOverlay(source: source)
+            overlay?.setStatus(status)
+        }
+        overlay?.show()
+        setOverlayVisible(true)
+    }
+
+    // MARK: - Full screen
+
+    func toggleFullScreen() {
+        isFullScreen ? exitFullScreen() : enterFullScreen()
+    }
+
+    private func enterFullScreen() {
+        guard let overlay,
+              let screen = overlay.screen ?? NSScreen.main ?? NSScreen.screens.first
+        else { return }
+        frameBeforeFullScreen = overlay.windowFrame
+        isFullScreen = true
+        overlay.setFullScreen(true)
+        overlay.setFrame(screen.frame, fullScreen: true)
+        overlay.show()
+        setOverlayVisible(true)
+    }
+
+    private func exitFullScreen() {
+        guard let overlay, let frameBeforeFullScreen else { return }
+        isFullScreen = false
+        self.frameBeforeFullScreen = nil
+        overlay.setFullScreen(false)
+        let screen = OverlayGeometry.screen(for: frameBeforeFullScreen)
+            ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else { return }
+        overlay.setFrame(OverlayGeometry.clampedFrame(frameBeforeFullScreen, to: screen))
+        settings.setOrigin(frameBeforeFullScreen.origin)
+        saveSoon()
+    }
+
+    /// The phone is held upright or sideways. scrcpy does not rotate its camera
+    /// stream, so the picture is turned here and the shape follows.
+    private func handleAndroidOrientation(_ rotation: Int) {
+        androidRotation = rotation
+        guard settings.orientation == .auto else { return }
+        applyOrientationForCurrentSource()
+    }
+
+    func setOrientation(_ orientation: OverlayOrientation) {
+        guard settings.orientation != orientation else { return }
+        settings.orientation = orientation
+        saveSoon()
+        applyOrientationForCurrentSource()
+    }
+
+    private func applyOrientationForCurrentSource() {
+        let portrait: Bool
+        switch settings.orientation {
+        case .portrait:
+            portrait = true
+        case .landscape:
+            portrait = false
+        case .auto:
+            portrait = settings.sourceKind == .android
+                && (androidRotation == 0 || androidRotation == 2)
+        }
+        applyOrientation(portrait: portrait)
+    }
+
+    private func applyOrientation(portrait: Bool) {
+        // Only the phone stream has to be turned: scrcpy always sends it
+        // landscape. The Mac camera is already upright, so portrait there just
+        // crops the shape. Back and front phone sensors are mounted opposite.
+        var degrees = 0
+        if portrait, settings.sourceKind == .android {
+            degrees = androidFacing == "front" ? 90 : -90
+        }
+        overlay?.setVideoRotation(degrees)
+
+        guard !isFullScreen else { return }
+        let base = naturalAspect
+        let aspect = portrait ? CGSize(width: base.height, height: base.width) : base
+        guard aspect != cameraAspect else { return }
+        cameraAspect = aspect
+        guard settings.shape.fixedAspect == nil else { return }
+        updateGeometry(keepCenter: true)
+    }
+
+    /// Portrait or landscape, straight from the stream: scrcpy restarts the
+    /// encoder when the phone rotates and announces the new frame size.
+    private func handleAndroidDimensions(width: Int, height: Int) {
+        guard settings.sourceKind == .android, width > 0, height > 0 else { return }
+        naturalAspect = CGSize(width: CGFloat(width), height: CGFloat(height))
+        applyOrientationForCurrentSource()
+    }
+
+    private func ensureCameraRunning(preferredID: String? = nil) {
         guard !isStartingCamera else { return }
         isStartingCamera = true
+        androidRetry?.cancel()
+        android.stop()
 
         camera.start(
-            preferredCameraID: settings.cameraID,
+            preferredCameraID: preferredID ?? settings.cameraID,
             resolution: settings.resolution,
             frameRate: settings.frameRate
         ) { [weak self] result in
@@ -263,14 +577,19 @@ final class AppController {
         let previousAspect = cameraAspect
         cameraAspect = info.device.aspectRatio
         settings.cameraID = info.device.id
-        settings.resolution = info.resolution
-        settings.frameRate = info.frameRate
+        // Resolution and frame rate are preferences: they stay as chosen even
+        // when this camera can only deliver something lower.
         saveSoon()
 
         if overlay == nil {
-            createOverlay(session: info.session)
+            createOverlay(source: .camera(info.session))
             return
         }
+
+        naturalAspect = info.device.aspectRatio
+        overlay?.setSource(.camera(info.session))
+        overlay?.setStatus(nil)
+        applyOrientationForCurrentSource()
 
         if settings.shape.fixedAspect == nil, previousAspect != cameraAspect {
             updateGeometry(keepCenter: true)
@@ -278,7 +597,7 @@ final class AppController {
         applyOverlaySettings()
     }
 
-    private func createOverlay(session: AVCaptureSession) {
+    private func createOverlay(source: OverlayVideoSource) {
         let size = OverlayGeometry.size(for: settings, cameraAspect: cameraAspect)
         let savedFrame = settings.origin.map { NSRect(origin: $0, size: size) }
         let savedScreen = savedFrame.flatMap(OverlayGeometry.screen(for:))
@@ -289,7 +608,7 @@ final class AppController {
         let frame = OverlayGeometry.clampedFrame(NSRect(origin: origin, size: size), to: screen)
 
         let controller = OverlayWindowController(
-            session: session,
+            source: source,
             settings: settings,
             frame: frame
         ) { [weak self] origin in
@@ -297,6 +616,9 @@ final class AppController {
         }
         controller.onContextMenu = { [weak self] in
             self?.menu.overlayContextMenu()
+        }
+        controller.onEscape = { [weak self] in
+            self?.exitFullScreen()
         }
         controller.onResize = { [weak self] frame in
             guard let self else { return }
@@ -347,6 +669,7 @@ final class AppController {
 
     private func handleDevices(_ devices: [CameraDeviceInfo]) {
         cameras = devices
+        guard settings.sourceKind == .camera else { return }
 
         if devices.isEmpty {
             if isOverlayVisible {

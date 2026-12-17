@@ -102,9 +102,50 @@ final class MenuController: NSObject, NSMenuDelegate {
     private let alwaysOnTopItem = NSMenuItem(title: "Always on Top", action: nil, keyEquivalent: "")
     private let resetItem = NSMenuItem(title: "Reset Position", action: nil, keyEquivalent: "")
     private let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    private let aboutItem = NSMenuItem(title: "About Floating Camera…", action: nil, keyEquivalent: "")
     private let languageItem = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
     private let quitItem = NSMenuItem(title: "Quit", action: nil, keyEquivalent: "q")
     private let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+
+    private let cursorItem = NSMenuItem(title: "Cursor", action: nil, keyEquivalent: "")
+    private let cursorMenu = NSMenu(title: "Cursor")
+    private let cursorToggleItem = NSMenuItem(title: "Show Cursor Highlight", action: nil, keyEquivalent: "")
+    private let cursorIdleItem = NSMenuItem(title: "Hide when Idle", action: nil, keyEquivalent: "")
+    private let cursorSizeItem = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
+    private let cursorOpacityItem = NSMenuItem(title: "Opacity", action: nil, keyEquivalent: "")
+    private let cursorColorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+    private let cursorColorMenu = NSMenu(title: "Color")
+    private let cursorSizeSlider = MenuSliderView(
+        title: "Size", suffix: "",
+        minimum: ScreenOverlayLimits.cursorSize.lowerBound,
+        maximum: ScreenOverlayLimits.cursorSize.upperBound
+    )
+    private let cursorOpacitySlider = MenuSliderView(
+        title: "Opacity", suffix: "%",
+        minimum: ScreenOverlayLimits.cursorOpacity.lowerBound * 100,
+        maximum: ScreenOverlayLimits.cursorOpacity.upperBound * 100
+    )
+
+    private let keysItem = NSMenuItem(title: "Keys", action: nil, keyEquivalent: "")
+    private let keysMenu = NSMenu(title: "Keys")
+    private let keysToggleItem = NSMenuItem(title: "Show Keys", action: nil, keyEquivalent: "")
+    private let keysPermissionItem = NSMenuItem(title: "Allow Accessibility…", action: nil, keyEquivalent: "")
+    private let keysSizeItem = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
+    private let keysHistoryItem = NSMenuItem(title: "History", action: nil, keyEquivalent: "")
+    private let keysColorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+    private let keysColorMenu = NSMenu(title: "Color")
+    private let keysPositionItem = NSMenuItem(title: "Position", action: nil, keyEquivalent: "")
+    private let keysPositionMenu = NSMenu(title: "Position")
+    private let keysSizeSlider = MenuSliderView(
+        title: "Size", suffix: "",
+        minimum: ScreenOverlayLimits.keysSize.lowerBound,
+        maximum: ScreenOverlayLimits.keysSize.upperBound
+    )
+    private let keysHistorySlider = MenuSliderView(
+        title: "History", suffix: "",
+        minimum: Double(ScreenOverlayLimits.keysHistory.lowerBound),
+        maximum: Double(ScreenOverlayLimits.keysHistory.upperBound)
+    )
 
     private let shapeMenu = NSMenu(title: "Shape")
     private let cameraMenu = NSMenu(title: "Camera")
@@ -148,6 +189,7 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         app?.refreshCameraList()
+        app?.refreshAccessibilityState()
         refresh()
     }
 
@@ -217,11 +259,26 @@ final class MenuController: NSObject, NSMenuDelegate {
             item.state = item.tag == settings.borderWidth.rawValue ? .on : .off
         }
 
-        for item in colorMenu.items {
+        refreshColorMenu(colorMenu, selected: settings.borderColor)
+        refreshColorMenu(cursorColorMenu, selected: settings.cursorHighlightColor)
+        refreshColorMenu(keysColorMenu, selected: settings.keysOverlayColor)
+
+        cursorToggleItem.state = settings.cursorHighlightEnabled ? .on : .off
+        cursorIdleItem.state = settings.cursorHideWhenIdle ? .on : .off
+        cursorSizeSlider.setValue(settings.cursorHighlightSize)
+        cursorOpacitySlider.setValue(settings.cursorHighlightOpacity * 100)
+        cursorItem.image = swatch(settings.cursorHighlightColor.color)
+
+        keysToggleItem.state = settings.keysOverlayEnabled ? .on : .off
+        keysPermissionItem.isHidden = KeysOverlayController.isAccessibilityTrusted
+        keysSizeSlider.setValue(settings.keysOverlaySize)
+        keysHistorySlider.setValue(Double(settings.keysOverlayHistory))
+        keysItem.image = swatch(settings.keysOverlayColor.color)
+        for item in keysPositionMenu.items {
             guard let raw = item.representedObject as? String,
-                  let color = BorderColor(rawValue: raw)
+                  let position = KeyOverlayPosition(rawValue: raw)
             else { continue }
-            item.state = color == settings.borderColor ? .on : .off
+            item.state = position == settings.keysOverlayPosition ? .on : .off
         }
 
         for item in languageMenu.items {
@@ -264,14 +321,38 @@ final class MenuController: NSObject, NSMenuDelegate {
         alwaysOnTopItem.title = L10n.s("Always on Top", "Siempre encima")
         resetItem.title = L10n.s("Reset Position", "Restablecer posición")
         updateItem.title = L10n.s("Check for Updates…", "Buscar actualizaciones…")
+        aboutItem.title = L10n.s("About Floating Camera…", "Acerca de Floating Camera…")
         languageItem.title = L10n.s("Language", "Idioma")
         quitItem.title = L10n.s("Quit", "Salir")
         colorItem.title = L10n.s("Color", "Color")
+
+        cursorItem.title = L10n.s("Cursor", "Cursor")
+        cursorMenu.title = cursorItem.title
+        cursorToggleItem.title = L10n.s("Show Cursor Highlight", "Mostrar resaltado del cursor")
+        cursorIdleItem.title = L10n.s("Hide when Idle", "Ocultar si está quieto")
+        cursorSizeItem.title = L10n.s("Size", "Tamaño")
+        cursorOpacityItem.title = L10n.s("Opacity", "Opacidad")
+        cursorColorItem.title = L10n.s("Color", "Color")
+        cursorColorMenu.title = cursorColorItem.title
+        keysItem.title = L10n.s("Keys", "Teclas")
+        keysMenu.title = keysItem.title
+        keysToggleItem.title = L10n.s("Show Keys", "Mostrar teclas")
+        keysPermissionItem.title = L10n.s("Allow Accessibility…", "Permitir Accesibilidad…")
+        keysSizeItem.title = L10n.s("Size", "Tamaño")
+        keysHistoryItem.title = L10n.s("History", "Historial")
+        keysColorItem.title = L10n.s("Color", "Color")
+        keysColorMenu.title = keysColorItem.title
+        keysPositionItem.title = L10n.s("Position", "Posición")
+        keysPositionMenu.title = keysPositionItem.title
 
         opacitySlider.setTitle(opacityItem.title)
         radiusSlider.setTitle(radiusItem.title)
         zoomSlider.setTitle(zoomItem.title)
         sizeSlider.setTitle(sizeItem.title)
+        cursorSizeSlider.setTitle(cursorSizeItem.title)
+        cursorOpacitySlider.setTitle(cursorOpacityItem.title)
+        keysSizeSlider.setTitle(keysSizeItem.title)
+        keysHistorySlider.setTitle(keysHistoryItem.title)
 
         shapeMenu.title = shapeItem.title
         cameraMenu.title = cameraItem.title
@@ -292,11 +373,14 @@ final class MenuController: NSObject, NSMenuDelegate {
             guard let width = BorderWidth(rawValue: item.tag) else { continue }
             item.title = width.detail.isEmpty ? width.title : "\(width.title)  (\(width.detail))"
         }
-        for item in colorMenu.items {
+        localizeColorMenu(colorMenu)
+        localizeColorMenu(cursorColorMenu)
+        localizeColorMenu(keysColorMenu)
+        for item in keysPositionMenu.items {
             guard let raw = item.representedObject as? String,
-                  let color = BorderColor(rawValue: raw)
+                  let position = KeyOverlayPosition(rawValue: raw)
             else { continue }
-            item.title = color.title
+            item.title = position.title
         }
         for item in languageMenu.items {
             guard let raw = item.representedObject as? String,
@@ -390,16 +474,68 @@ final class MenuController: NSObject, NSMenuDelegate {
         colorItem.submenu = colorMenu
         borderMenu.addItem(colorItem)
 
-        for color in BorderColor.allCases {
+        addColorItems(to: colorMenu, action: #selector(selectBorderColor(_:)))
+        colorMenu.autoenablesItems = false
+
+        cursorItem.submenu = cursorMenu
+        cursorMenu.autoenablesItems = false
+        cursorToggleItem.target = self
+        cursorToggleItem.action = #selector(toggleCursorHighlight)
+        cursorMenu.addItem(cursorToggleItem)
+        cursorIdleItem.target = self
+        cursorIdleItem.action = #selector(toggleCursorHideWhenIdle)
+        cursorMenu.addItem(cursorIdleItem)
+        cursorMenu.addItem(.separator())
+        cursorSizeItem.view = cursorSizeSlider
+        cursorSizeSlider.onChange = { [weak self] value in
+            self?.app?.setCursorHighlightSize(value)
+        }
+        cursorMenu.addItem(cursorSizeItem)
+        cursorOpacityItem.view = cursorOpacitySlider
+        cursorOpacitySlider.onChange = { [weak self] value in
+            self?.app?.setCursorHighlightOpacity(value / 100)
+        }
+        cursorMenu.addItem(cursorOpacityItem)
+        cursorColorItem.submenu = cursorColorMenu
+        cursorColorMenu.autoenablesItems = false
+        cursorMenu.addItem(cursorColorItem)
+        addColorItems(to: cursorColorMenu, action: #selector(selectCursorColor(_:)))
+
+        keysItem.submenu = keysMenu
+        keysMenu.autoenablesItems = false
+        keysToggleItem.target = self
+        keysToggleItem.action = #selector(toggleKeysOverlay)
+        keysMenu.addItem(keysToggleItem)
+        keysPermissionItem.target = self
+        keysPermissionItem.action = #selector(openAccessibilitySettings)
+        keysMenu.addItem(keysPermissionItem)
+        keysMenu.addItem(.separator())
+        keysSizeItem.view = keysSizeSlider
+        keysSizeSlider.onChange = { [weak self] value in
+            self?.app?.setKeysOverlaySize(value)
+        }
+        keysMenu.addItem(keysSizeItem)
+        keysHistoryItem.view = keysHistorySlider
+        keysHistorySlider.onChange = { [weak self] value in
+            self?.app?.setKeysOverlayHistory(value)
+        }
+        keysMenu.addItem(keysHistoryItem)
+        keysColorItem.submenu = keysColorMenu
+        keysColorMenu.autoenablesItems = false
+        keysMenu.addItem(keysColorItem)
+        addColorItems(to: keysColorMenu, action: #selector(selectKeysColor(_:)))
+        keysPositionItem.submenu = keysPositionMenu
+        keysPositionMenu.autoenablesItems = false
+        keysMenu.addItem(keysPositionItem)
+        for position in KeyOverlayPosition.allCases {
             let item = NSMenuItem(
-                title: color.title,
-                action: #selector(selectBorderColor(_:)),
+                title: position.title,
+                action: #selector(selectKeysPosition(_:)),
                 keyEquivalent: ""
             )
             item.target = self
-            item.representedObject = color.rawValue
-            item.image = swatch(color.color)
-            colorMenu.addItem(item)
+            item.representedObject = position.rawValue
+            keysPositionMenu.addItem(item)
         }
 
         mirrorItem.target = self
@@ -417,6 +553,9 @@ final class MenuController: NSObject, NSMenuDelegate {
 
         updateItem.target = self
         updateItem.action = #selector(checkForUpdates)
+
+        aboutItem.target = self
+        aboutItem.action = #selector(showAbout)
 
         quitItem.target = self
         quitItem.action = #selector(quit)
@@ -444,11 +583,15 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.addItem(radiusItem)
         menu.addItem(zoomItem)
         menu.addItem(.separator())
+        menu.addItem(cursorItem)
+        menu.addItem(keysItem)
+        menu.addItem(.separator())
         menu.addItem(advancedItem)
         menu.addItem(.separator())
         menu.addItem(fullScreenItem)
         menu.addItem(toggleItem)
         menu.addItem(.separator())
+        menu.addItem(aboutItem)
         menu.addItem(quitItem)
     }
 
@@ -621,6 +764,34 @@ final class MenuController: NSObject, NSMenuDelegate {
         }
     }
 
+    private func addColorItems(to menu: NSMenu, action: Selector) {
+        for color in BorderColor.allCases {
+            let item = NSMenuItem(title: color.title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = color.rawValue
+            item.image = swatch(color.color)
+            menu.addItem(item)
+        }
+    }
+
+    private func localizeColorMenu(_ menu: NSMenu) {
+        for item in menu.items {
+            guard let raw = item.representedObject as? String,
+                  let color = BorderColor(rawValue: raw)
+            else { continue }
+            item.title = color.title
+        }
+    }
+
+    private func refreshColorMenu(_ menu: NSMenu, selected: BorderColor) {
+        for item in menu.items {
+            guard let raw = item.representedObject as? String,
+                  let color = BorderColor(rawValue: raw)
+            else { continue }
+            item.state = color == selected ? .on : .off
+        }
+    }
+
     private func swatch(_ color: NSColor) -> NSImage {
         let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
             let path = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
@@ -675,6 +846,43 @@ final class MenuController: NSObject, NSMenuDelegate {
         app?.setBorderColor(color)
     }
 
+    @objc private func toggleCursorHighlight() {
+        app?.toggleCursorHighlight()
+    }
+
+    @objc private func toggleCursorHideWhenIdle() {
+        app?.toggleCursorHideWhenIdle()
+    }
+
+    @objc private func selectCursorColor(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let color = BorderColor(rawValue: raw)
+        else { return }
+        app?.setCursorHighlightColor(color)
+    }
+
+    @objc private func toggleKeysOverlay() {
+        app?.toggleKeysOverlay()
+    }
+
+    @objc private func openAccessibilitySettings() {
+        app?.openAccessibilitySettings()
+    }
+
+    @objc private func selectKeysColor(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let color = BorderColor(rawValue: raw)
+        else { return }
+        app?.setKeysOverlayColor(color)
+    }
+
+    @objc private func selectKeysPosition(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let position = KeyOverlayPosition(rawValue: raw)
+        else { return }
+        app?.setKeysOverlayPosition(position)
+    }
+
     @objc private func toggleFullScreen() {
         app?.toggleFullScreen()
     }
@@ -697,6 +905,10 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     @objc private func checkForUpdates() {
         app?.checkForUpdates()
+    }
+
+    @objc private func showAbout() {
+        app?.showAbout()
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {

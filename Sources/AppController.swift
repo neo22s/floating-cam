@@ -19,9 +19,13 @@ final class AppController {
     private var naturalAspect = CGSize(width: 16, height: 9)
     private lazy var menu = MenuController(app: self)
     private lazy var updater = Updater()
+    private let aboutWindow = AboutWindowController()
     private var overlay: OverlayWindowController?
+    private var cursorHighlight: CursorHighlightController?
+    private var keysOverlay: KeysOverlayController?
     private var hotKey: GlobalHotKey?
     private var screenObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
     private var saveWorkItem: DispatchWorkItem?
 
     private(set) var isFullScreen = false
@@ -68,11 +72,21 @@ final class AppController {
         ) { [weak self] _ in
             self?.handleScreenChange()
         }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshAccessibilityState()
+        }
     }
 
     deinit {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
         }
         saveWorkItem?.cancel()
     }
@@ -87,6 +101,13 @@ final class AppController {
             self?.toggleFullScreen()
         }
         fullScreenHotKey?.register()
+        cursorHighlight = CursorHighlightController(settings: settings)
+        keysOverlay = KeysOverlayController(settings: settings)
+        keysOverlay?.screenProvider = { [weak self] in self?.overlay?.screen }
+        applyScreenOverlays()
+        if settings.keysOverlayEnabled, !KeysOverlayController.isAccessibilityTrusted {
+            KeysOverlayController.requestAccessibility()
+        }
         showOverlay()
         camera.refreshDevices()
         android.refresh()
@@ -106,6 +127,23 @@ final class AppController {
         updater.checkNow()
     }
 
+    func showAbout() {
+        aboutWindow.show()
+    }
+
+    func refreshAccessibilityState() {
+        keysOverlay?.refreshAccessibilityState()
+    }
+
+    func openAccessibilitySettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        KeysOverlayController.requestAccessibility()
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     func setLanguage(_ language: AppLanguage) {
         guard settings.language != language else { return }
         settings.language = language
@@ -119,6 +157,10 @@ final class AppController {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
         saveNow()
         camera.shutdown()
         androidRetry?.cancel()
@@ -127,6 +169,9 @@ final class AppController {
         hotKey = nil
         fullScreenHotKey?.unregister()
         fullScreenHotKey = nil
+        cursorHighlight?.stop()
+        keysOverlay?.stop()
+        aboutWindow.close()
     }
 
     func toggleOverlay() {
@@ -196,6 +241,80 @@ final class AppController {
         settings.zoom = min(max(zoom, 1), 3)
         saveSoon()
         applyOverlaySettings()
+    }
+
+    // MARK: - Screen overlays (cursor highlight and keys)
+
+    func toggleCursorHighlight() {
+        setCursorHighlightEnabled(!settings.cursorHighlightEnabled)
+    }
+
+    func setCursorHighlightEnabled(_ enabled: Bool) {
+        changeScreenOverlaySettings { $0.cursorHighlightEnabled = enabled }
+    }
+
+    func toggleCursorHideWhenIdle() {
+        changeScreenOverlaySettings { $0.cursorHideWhenIdle.toggle() }
+    }
+
+    func setCursorHighlightSize(_ size: Double) {
+        changeScreenOverlaySettings { $0.cursorHighlightSize = Self.clamp(size, to: ScreenOverlayLimits.cursorSize) }
+    }
+
+    func setCursorHighlightColor(_ color: BorderColor) {
+        changeScreenOverlaySettings { $0.cursorHighlightColor = color }
+    }
+
+    func setCursorHighlightOpacity(_ opacity: Double) {
+        changeScreenOverlaySettings { $0.cursorHighlightOpacity = Self.clamp(opacity, to: ScreenOverlayLimits.cursorOpacity) }
+    }
+
+    func toggleKeysOverlay() {
+        if settings.keysOverlayEnabled {
+            setKeysOverlayEnabled(false)
+            return
+        }
+        if !KeysOverlayController.isAccessibilityTrusted {
+            NSApp.activate(ignoringOtherApps: true)
+            KeysOverlayController.requestAccessibility()
+        }
+        setKeysOverlayEnabled(true)
+    }
+
+    func setKeysOverlayEnabled(_ enabled: Bool) {
+        changeScreenOverlaySettings { $0.keysOverlayEnabled = enabled }
+    }
+
+    func setKeysOverlaySize(_ size: Double) {
+        changeScreenOverlaySettings { $0.keysOverlaySize = Self.clamp(size, to: ScreenOverlayLimits.keysSize) }
+    }
+
+    func setKeysOverlayHistory(_ count: Double) {
+        let lower = Double(ScreenOverlayLimits.keysHistory.lowerBound)
+        let upper = Double(ScreenOverlayLimits.keysHistory.upperBound)
+        let clamped = Int(min(max(count.rounded(), lower), upper))
+        changeScreenOverlaySettings { $0.keysOverlayHistory = clamped }
+    }
+
+    func setKeysOverlayColor(_ color: BorderColor) {
+        changeScreenOverlaySettings { $0.keysOverlayColor = color }
+    }
+
+    func setKeysOverlayPosition(_ position: KeyOverlayPosition) {
+        changeScreenOverlaySettings { $0.keysOverlayPosition = position }
+    }
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    private func changeScreenOverlaySettings(_ change: (inout AppSettings) -> Void) {
+        var updated = settings
+        change(&updated)
+        guard updated != settings else { return }
+        settings = updated
+        saveSoon()
+        applyScreenOverlays()
     }
 
     func toggleMirror() {
@@ -659,6 +778,12 @@ final class AppController {
 
     private func applyOverlaySettings() {
         overlay?.apply(settings: settings)
+        applyScreenOverlays()
+    }
+
+    private func applyScreenOverlays() {
+        cursorHighlight?.update(settings: settings)
+        keysOverlay?.update(settings: settings)
     }
 
     private func persistOrigin(_ origin: CGPoint) {

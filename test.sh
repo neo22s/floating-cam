@@ -12,6 +12,7 @@ swiftc -O \
     -framework AppKit \
     -framework AVFoundation \
     -framework QuartzCore \
+    -framework ApplicationServices \
     "$ROOT/Sources/AppSettings.swift" \
     "$ROOT/Sources/Localization.swift" \
     "$ROOT/Sources/AndroidDevice.swift" \
@@ -24,6 +25,8 @@ swiftc -O \
     "$ROOT/Sources/OverlayGeometry.swift" \
     "$ROOT/Sources/OverlayView.swift" \
     "$ROOT/Sources/OverlayWindowController.swift" \
+    "$ROOT/Sources/ScreenOverlays.swift" \
+    "$ROOT/Sources/AboutWindow.swift" \
     "$ROOT/Sources/Version.swift" \
     "$ROOT/Sources/Updater.swift" \
     "$ROOT/Tests/Main.swift" \

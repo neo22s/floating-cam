@@ -25,6 +25,9 @@
 - **Full Screen** with `⌃⌥F`; press `Esc` to go back to the floating window.
 - **Portrait or landscape**, following the phone's rotation.
 - **Mirror**, **Always on Top**, all Spaces, and full-screen support.
+- **Cursor highlight**: a click-through ring that follows the pointer across all screens, shrinks briefly on click, with its own **Cursor** menu for size, color (same palette as Border), opacity and **Hide when Idle**. It also appears in screen recordings.
+- **Keys overlay**: shows the last 1–20 keys you type (10 by default) inside one rounded box, with no gaps between letters, wrapping lines when needed. Its **Keys** menu has size, history, color and screen position (6 corners/centers). Needs Accessibility permission.
+- **About** window with version, license, repository URL and author.
 - Drag to move; **Reset Position** centers the overlay on the current screen.
 - **Hide/Show** with `⌃⌥H`. The menu bar icon changes, the camera indicator turns off, and CPU drops to zero.
 - **Auto-update** from GitHub Releases. The app checks once every 30 days on launch and also has a manual **Check for Updates…** menu item.
@@ -97,7 +100,10 @@ Allow camera access on first launch. Click the aperture icon in the menu bar.
 | Opacity | Overlay opacity, 10–100%. |
 | Rounding | Rounds Rectangle, Vertical Rectangle, Rounded Square and Square. Shown only for those shapes. |
 | Zoom | Digital crop of the camera image, 100–300%. |
+| Cursor ▸ | Show Cursor Highlight, Hide when Idle, Size (20–160 pt), Opacity (10–100%) and Color. |
+| Keys ▸ | Show Keys, Size (12–48 pt), History (1–20), Color and Position (top/bottom left, center or right). |
 | Advanced ▸ | Resolution, Frame Rate, Mirror, Always on Top, Reset Position, Check for Updates and Language. |
+| About Floating Camera… | Opens a small window with version, license, repository and author. |
 | Hide / Show Camera | Toggles the overlay and stops/restarts the camera session. |
 | Quit | Quit the app. |
 
@@ -146,6 +152,7 @@ Without repository metadata, auto-update is disabled. The manual check will expl
 - **No cameras found**: Check that the camera is connected and not in use by another app. Continuity Camera can take a moment to appear.
 - **Overlay behind a window**: Turn on **Always on Top**.
 - **Hotkey does nothing**: Another app may own `⌃⌥H`; use the menu.
+- **Keys do not appear**: Allow Floating Camera in System Settings → Privacy & Security → Accessibility (the *Keys* menu shows **Allow Accessibility…** while the permission is missing). Local builds are ad-hoc signed, so each rebuild changes the signature and macOS stops matching the old permission: run `tccutil reset Accessibility com.floatingcamera.app`, reopen the app and grant it again. The Cursor highlight does not need any permission.
 - **Gatekeeper blocks the app**: The build is ad-hoc signed. Right-click → Open, or use the quarantine command above.
 - **Reset settings**: `defaults delete com.floatingcamera.app`
 
@@ -155,7 +162,7 @@ Without repository metadata, auto-update is disabled. The manual check will expl
 ./test.sh
 ```
 
-The tests cover settings and migration, shape paths, aspect/size and screen geometry, localization, FPS/resolution mapping, version comparison, and GitHub release parsing. They run in CI on every push and pull request. UI, camera, and update-install behaviour still need a manual smoke test.
+The tests cover settings and migration, shape paths, aspect/size and screen geometry, localization, FPS/resolution mapping, version comparison, GitHub release parsing, cursor/keys overlay settings and layout, keycap formatting and About metadata. They run in CI on every push and pull request. UI, camera, and update-install behaviour still need a manual smoke test.
 
 ## Contributing
 

@@ -249,6 +249,48 @@ enum BorderColor: String, CaseIterable, Codable {
     }
 }
 
+enum KeyOverlayPosition: String, CaseIterable, Codable {
+    case topLeft
+    case topCenter
+    case topRight
+    case bottomLeft
+    case bottomCenter
+    case bottomRight
+
+    var title: String {
+        switch self {
+        case .topLeft: return L10n.s("Top Left", "Arriba izquierda")
+        case .topCenter: return L10n.s("Top Center", "Arriba centro")
+        case .topRight: return L10n.s("Top Right", "Arriba derecha")
+        case .bottomLeft: return L10n.s("Bottom Left", "Abajo izquierda")
+        case .bottomCenter: return L10n.s("Bottom Center", "Abajo centro")
+        case .bottomRight: return L10n.s("Bottom Right", "Abajo derecha")
+        }
+    }
+
+    func origin(for size: CGSize, in visibleFrame: CGRect, margin: CGFloat = 32) -> CGPoint {
+        let x: CGFloat
+        switch self {
+        case .topLeft, .bottomLeft: x = visibleFrame.minX + margin
+        case .topCenter, .bottomCenter: x = visibleFrame.midX - size.width / 2
+        case .topRight, .bottomRight: x = visibleFrame.maxX - margin - size.width
+        }
+        let y: CGFloat
+        switch self {
+        case .topLeft, .topCenter, .topRight: y = visibleFrame.maxY - margin - size.height
+        case .bottomLeft, .bottomCenter, .bottomRight: y = visibleFrame.minY + margin
+        }
+        return CGPoint(x: x, y: y)
+    }
+}
+
+enum ScreenOverlayLimits {
+    static let cursorSize: ClosedRange<Double> = 20...160
+    static let cursorOpacity: ClosedRange<Double> = 0.1...1
+    static let keysSize: ClosedRange<Double> = 12...48
+    static let keysHistory: ClosedRange<Int> = 1...20
+}
+
 struct AppSettings: Codable, Equatable {
     var shape: OverlayShape = .roundedSquare
     var borderWidth: BorderWidth = .thin
@@ -270,6 +312,16 @@ struct AppSettings: Codable, Equatable {
     var androidHeight: Int = 1080
     var androidFrameRate: Int = 30
     var orientation: OverlayOrientation = .auto
+    var cursorHighlightEnabled = false
+    var cursorHideWhenIdle = false
+    var cursorHighlightSize: Double = 64
+    var cursorHighlightColor: BorderColor = .yellow
+    var cursorHighlightOpacity: Double = 0.85
+    var keysOverlayEnabled = false
+    var keysOverlaySize: Double = 22
+    var keysOverlayColor: BorderColor = .white
+    var keysOverlayHistory: Int = 10
+    var keysOverlayPosition: KeyOverlayPosition = .bottomCenter
     var originX: Double?
     var originY: Double?
 
@@ -307,6 +359,16 @@ struct AppSettings: Codable, Equatable {
         let legacyOrientation = try legacyContainer.decodeIfPresent(
             OverlayOrientation.self, forKey: .androidOrientation)
         orientation = storedOrientation ?? legacyOrientation ?? orientation
+        cursorHighlightEnabled = try container.decodeIfPresent(Bool.self, forKey: .cursorHighlightEnabled) ?? cursorHighlightEnabled
+        cursorHideWhenIdle = try container.decodeIfPresent(Bool.self, forKey: .cursorHideWhenIdle) ?? cursorHideWhenIdle
+        cursorHighlightSize = try container.decodeIfPresent(Double.self, forKey: .cursorHighlightSize) ?? cursorHighlightSize
+        cursorHighlightColor = try container.decodeIfPresent(BorderColor.self, forKey: .cursorHighlightColor) ?? cursorHighlightColor
+        cursorHighlightOpacity = try container.decodeIfPresent(Double.self, forKey: .cursorHighlightOpacity) ?? cursorHighlightOpacity
+        keysOverlayEnabled = try container.decodeIfPresent(Bool.self, forKey: .keysOverlayEnabled) ?? keysOverlayEnabled
+        keysOverlaySize = try container.decodeIfPresent(Double.self, forKey: .keysOverlaySize) ?? keysOverlaySize
+        keysOverlayColor = try container.decodeIfPresent(BorderColor.self, forKey: .keysOverlayColor) ?? keysOverlayColor
+        keysOverlayHistory = try container.decodeIfPresent(Int.self, forKey: .keysOverlayHistory) ?? keysOverlayHistory
+        keysOverlayPosition = try container.decodeIfPresent(KeyOverlayPosition.self, forKey: .keysOverlayPosition) ?? keysOverlayPosition
         originX = try container.decodeIfPresent(Double.self, forKey: .originX)
         originY = try container.decodeIfPresent(Double.self, forKey: .originY)
     }
@@ -340,6 +402,22 @@ struct AppSettings: Codable, Equatable {
             copy.androidWidth = 1920
             copy.androidHeight = 1080
         }
+        copy.cursorHighlightSize = min(
+            max(copy.cursorHighlightSize, ScreenOverlayLimits.cursorSize.lowerBound),
+            ScreenOverlayLimits.cursorSize.upperBound
+        )
+        copy.cursorHighlightOpacity = min(
+            max(copy.cursorHighlightOpacity, ScreenOverlayLimits.cursorOpacity.lowerBound),
+            ScreenOverlayLimits.cursorOpacity.upperBound
+        )
+        copy.keysOverlaySize = min(
+            max(copy.keysOverlaySize, ScreenOverlayLimits.keysSize.lowerBound),
+            ScreenOverlayLimits.keysSize.upperBound
+        )
+        copy.keysOverlayHistory = min(
+            max(copy.keysOverlayHistory, ScreenOverlayLimits.keysHistory.lowerBound),
+            ScreenOverlayLimits.keysHistory.upperBound
+        )
         return copy
     }
 }

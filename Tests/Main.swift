@@ -38,6 +38,8 @@ struct TestMain {
         testFocalLengths()
         testAndroidSettingsMigration()
         testNALUnits()
+        testScreenOverlays()
+        testAboutInfo()
 
         if failures > 0 {
             print("\n\(failures) test(s) failed")
@@ -60,6 +62,16 @@ struct TestMain {
         equal(defaults.borderColor, .white, "default border color")
         check(!defaults.isMirrored, "default mirror")
         check(defaults.isAlwaysOnTop, "default always on top")
+        check(!defaults.cursorHighlightEnabled, "default cursor highlight off")
+        check(!defaults.cursorHideWhenIdle, "cursor stays visible when idle by default")
+        equal(defaults.cursorHighlightSize, 64, "default cursor size")
+        equal(defaults.cursorHighlightColor, .yellow, "default cursor color")
+        equal(defaults.cursorHighlightOpacity, 0.85, "default cursor opacity")
+        check(!defaults.keysOverlayEnabled, "default keys overlay off")
+        equal(defaults.keysOverlaySize, 22, "default keys size")
+        equal(defaults.keysOverlayColor, .white, "default keys color")
+        equal(defaults.keysOverlayHistory, 10, "default keys history")
+        equal(defaults.keysOverlayPosition, .bottomCenter, "default keys position")
 
         let encoded = try! JSONEncoder().encode(defaults)
         let decoded = try! JSONDecoder().decode(AppSettings.self, from: encoded)
@@ -85,26 +97,57 @@ struct TestMain {
         equal(legacy.shape, .heart, "legacy settings keep shape")
         equal(legacy.customWidth, 320, "legacy size key falls back to 320")
 
+        let overlays = try! JSONDecoder().decode(
+            AppSettings.self,
+            from: Data(#"{"cursorHighlightEnabled":true,"cursorHideWhenIdle":true,"cursorHighlightSize":90,"cursorHighlightColor":"pink","cursorHighlightOpacity":0.5,"keysOverlayEnabled":true,"keysOverlaySize":30,"keysOverlayColor":"blue","keysOverlayHistory":15,"keysOverlayPosition":"topRight"}"#.utf8)
+        )
+        check(overlays.cursorHighlightEnabled, "decode cursor highlight")
+        check(overlays.cursorHideWhenIdle, "decode cursor hide when idle")
+        equal(overlays.cursorHighlightSize, 90, "decode cursor size")
+        equal(overlays.cursorHighlightColor, .pink, "decode cursor color")
+        equal(overlays.cursorHighlightOpacity, 0.5, "decode cursor opacity")
+        check(overlays.keysOverlayEnabled, "decode keys overlay")
+        equal(overlays.keysOverlaySize, 30, "decode keys size")
+        equal(overlays.keysOverlayColor, .blue, "decode keys color")
+        equal(overlays.keysOverlayHistory, 15, "decode keys history")
+        equal(overlays.keysOverlayPosition, .topRight, "decode keys position")
+
         var extreme = AppSettings()
         extreme.opacity = 0
         extreme.cornerRadius = 999
         extreme.zoom = 99
         extreme.customWidth = 10
+        extreme.cursorHighlightSize = 999
+        extreme.cursorHighlightOpacity = 0
+        extreme.keysOverlaySize = 1
+        extreme.keysOverlayHistory = 0
         let normalized = extreme.normalized()
         equal(normalized.opacity, 0.1, "normalize low opacity")
         equal(normalized.cornerRadius, 100, "normalize high corner radius")
         equal(normalized.zoom, 3, "normalize high zoom")
         equal(normalized.customWidth, 160, "normalize low width")
+        equal(normalized.cursorHighlightSize, 160, "normalize high cursor size")
+        equal(normalized.cursorHighlightOpacity, 0.1, "normalize low cursor opacity")
+        equal(normalized.keysOverlaySize, 12, "normalize low keys size")
+        equal(normalized.keysOverlayHistory, 1, "normalize low keys history")
 
         extreme.opacity = 2
         extreme.cornerRadius = -1
         extreme.zoom = -1
         extreme.customWidth = 2000
+        extreme.cursorHighlightSize = 5
+        extreme.cursorHighlightOpacity = 2
+        extreme.keysOverlaySize = 100
+        extreme.keysOverlayHistory = 100
         let normalizedHigh = extreme.normalized()
         equal(normalizedHigh.opacity, 1, "normalize high opacity")
         equal(normalizedHigh.cornerRadius, 0, "normalize low corner radius")
         equal(normalizedHigh.zoom, 1, "normalize low zoom")
         equal(normalizedHigh.customWidth, 800, "normalize high width")
+        equal(normalizedHigh.cursorHighlightSize, 20, "normalize low cursor size")
+        equal(normalizedHigh.cursorHighlightOpacity, 1, "normalize high cursor opacity")
+        equal(normalizedHigh.keysOverlaySize, 48, "normalize high keys size")
+        equal(normalizedHigh.keysOverlayHistory, 20, "normalize high keys history")
     }
 
     static func testSettingsStore() {
@@ -463,6 +506,63 @@ struct TestMain {
         var settings = AppSettings()
         settings.androidFrameRate = 45
         equal(settings.normalized().androidFrameRate, 30, "invalid frame rate clamped")
+    }
+
+    static func testScreenOverlays() {
+        let visible = NSRect(x: 0, y: 95, width: 1470, height: 828)
+        let size = CGSize(width: 200, height: 60)
+        equal(KeyOverlayPosition.topLeft.origin(for: size, in: visible), CGPoint(x: 32, y: 831), "keys top left")
+        equal(KeyOverlayPosition.topCenter.origin(for: size, in: visible), CGPoint(x: 635, y: 831), "keys top center")
+        equal(KeyOverlayPosition.topRight.origin(for: size, in: visible), CGPoint(x: 1238, y: 831), "keys top right")
+        equal(KeyOverlayPosition.bottomLeft.origin(for: size, in: visible), CGPoint(x: 32, y: 127), "keys bottom left")
+        equal(KeyOverlayPosition.bottomCenter.origin(for: size, in: visible), CGPoint(x: 635, y: 127), "keys bottom center")
+        equal(KeyOverlayPosition.bottomRight.origin(for: size, in: visible), CGPoint(x: 1238, y: 127), "keys bottom right")
+
+        L10n.language = .english
+        equal(KeyOverlayPosition.topLeft.title, "Top Left", "english keys position")
+        L10n.language = .spanish
+        equal(KeyOverlayPosition.topLeft.title, "Arriba izquierda", "spanish keys position")
+        equal(KeyOverlayPosition.bottomRight.title, "Abajo derecha", "spanish keys bottom right")
+        L10n.language = .system
+
+        equal(KeycapFormatter.modifierSymbols([.command, .shift, .option, .control]), ["⌃", "⌥", "⇧", "⌘"], "modifier order")
+        equal(KeycapFormatter.modifierSymbols([.capsLock, .function]), [], "unrelated flags ignored")
+        equal(KeycapFormatter.labels(keyCode: 8, characters: "c", flags: [.command]), ["⌘", "C"], "command c")
+        equal(KeycapFormatter.labels(keyCode: 49, characters: " ", flags: []), ["␣"], "space key")
+        equal(KeycapFormatter.keyLabel(keyCode: 36, characters: "\r"), "↩", "return key")
+        equal(KeycapFormatter.keyLabel(keyCode: 51, characters: nil), "⌫", "delete key")
+        equal(KeycapFormatter.keyLabel(keyCode: 123, characters: nil), "←", "left arrow")
+        equal(KeycapFormatter.keyLabel(keyCode: 122, characters: nil), "F1", "F1 key")
+        equal(KeycapFormatter.keyLabel(keyCode: 10, characters: nil), "", "unknown key without characters")
+
+        let hud = KeyHUDView(frame: .zero)
+        hud.groups = [["⌘", "C"]]
+        hud.fontSize = 22
+        let small = hud.preferredSize()
+        hud.fontSize = 44
+        let large = hud.preferredSize()
+        check(small.width > 0 && small.height > 0, "key hud has a size")
+        check(large.width > small.width && large.height > small.height, "key hud scales with size")
+        hud.fontSize = 22
+        hud.groups = Array(repeating: ["A"], count: 20)
+        let wrapped = hud.preferredSize(maxWidth: 180)
+        let singleLine = hud.preferredSize()
+        check(wrapped.width <= 180, "key hud wraps to max width")
+        check(wrapped.height > singleLine.height, "wrapped history adds lines")
+        check(KeyHUDView.contrastColor(for: .white) != .white, "light keycap uses dark text")
+        equal(KeyHUDView.contrastColor(for: .black), .white, "dark keycap uses white text")
+    }
+
+    static func testAboutInfo() {
+        let about = AboutInfo.make(version: "1.4.0", owner: "neo22s", repo: "floating-cam")
+        equal(about.version, "1.4.0", "about version")
+        equal(about.license, "MIT License", "about license")
+        equal(about.repoURL.absoluteString, "https://github.com/neo22s/floating-cam", "about repo url")
+        equal(about.licenseURL.absoluteString, "https://github.com/neo22s/floating-cam/blob/master/LICENSE", "about license url")
+        equal(about.author, "Chema (@neo22s)", "about author")
+        equal(about.authorURL.absoluteString, "https://github.com/neo22s", "about author url")
+        let fallback = AboutInfo.make(version: "dev", owner: "__GITHUB_OWNER__", repo: "__GITHUB_REPO__")
+        equal(fallback.repoURL.absoluteString, "https://github.com/neo22s/floating-cam", "about repo fallback")
     }
 
     static func testNALUnits() {

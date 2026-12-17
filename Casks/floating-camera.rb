@@ -1,6 +1,6 @@
 cask "floating-camera" do
-  version "1.4.0"
-  sha256 "057fead5713b7baaf367e7843cdb340d262f80e3d371f4b24708af4da440bc26"
+  version "1.5.0"
+  sha256 "97c65c79fea94caf75f21efcd04d975b5dbd3e4a45fd5e3ebad893dc32550007"
 
   url "https://github.com/neo22s/floating-cam/releases/download/v#{version}/FloatingCamera.zip"
   name "Floating Camera"
